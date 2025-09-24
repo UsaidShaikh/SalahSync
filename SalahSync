@@ -1,0 +1,908 @@
+import React, { useEffect, useState } from "react";
+import {
+  AppBar,
+  Tabs,
+  Tab,
+  Box,
+  Typography,
+  Button,
+  Checkbox,
+  TextField,
+  IconButton,
+  List,
+  ListItem,
+  ListItemText,
+  Paper,
+  Snackbar,
+  Alert,
+  Chip,
+} from "@mui/material";
+import { Add, Delete, Download, Upload, LocationOn } from "@mui/icons-material";
+import { format, parse, isAfter, addMinutes } from "date-fns";
+import axios from "axios";
+
+// Helper: 24h to 12h
+function to12Hour(time24) {
+  if (!time24) return "";
+  let [hour, minute] = time24.split(":");
+  hour = parseInt(hour, 10);
+  const ampm = hour >= 12 ? "PM" : "AM";
+  hour = hour % 12;
+  if (hour === 0) hour = 12;
+  return `${hour}:${minute} ${ampm}`;
+}
+function toMinutes(timeHHmm) {
+  if (!timeHHmm) return 0;
+  const [h, m] = timeHHmm.split(":").map(Number);
+  return h * 60 + m;
+}
+function toTimeString(minutes) {
+  const hours = Math.floor(minutes / 60);
+  const mins = minutes % 60;
+  return `${hours.toString().padStart(2, '0')}:${mins.toString().padStart(2, '0')}`;
+}
+
+const PRAYERS = ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"];
+const BUFFERS = { wudu: 10, settle: 5 };
+const DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+const PRAYER_COLORS = {
+  Fajr: "#b3e5fc",
+  Dhuhr: "#c8e6c9",
+  Asr: "#fff9c4",
+  Maghrib: "#ffe0b2",
+  Isha: "#d1c4e9",
+};
+
+function getNextPrayer(prayerTimes) {
+  if (!prayerTimes) return null;
+  const now = new Date();
+  for (const name of PRAYERS) {
+    const [h, m] = prayerTimes[name].split(":");
+    const prayerDate = new Date();
+    prayerDate.setHours(Number(h), Number(m), 0, 0);
+    if (isAfter(prayerDate, now)) return name;
+  }
+  return null;
+}
+
+function App() {
+  // State
+  const [tab, setTab] = useState(0);
+  const [prayerTimes, setPrayerTimes] = useState(null);
+  const [location, setLocation] = useState(null);
+  const [city, setCity] = useState("");
+  const [country, setCountry] = useState("");
+  const [manualMode, setManualMode] = useState(false);
+  const [error, setError] = useState("");
+  const [success, setSuccess] = useState("");
+  const [schedule, setSchedule] = useState(() => {
+    const saved = localStorage.getItem("studentSchedule");
+    return saved ? JSON.parse(saved) : [];
+  });
+  const [event, setEvent] = useState({ title: "", day: "Mon", start: "", end: "" });
+  const [checklist, setChecklist] = useState(() => {
+    return (
+      JSON.parse(localStorage.getItem("salahChecklist")) ||
+      PRAYERS.reduce((acc, p) => ({ ...acc, [p]: false }), {})
+    );
+  });
+  const [buffers, setBuffers] = useState(BUFFERS);
+  const [quote, setQuote] = useState("");
+  const [csvUrl, setCsvUrl] = useState("");
+  const [travelMode, setTravelMode] = useState("walking");
+  const [travelHours, setTravelHours] = useState(0);
+  const [travelMinutes, setTravelMinutes] = useState(5);
+
+  // Save checklist and schedule
+  useEffect(() => {
+    localStorage.setItem("salahChecklist", JSON.stringify(checklist));
+  }, [checklist]);
+  useEffect(() => {
+    localStorage.setItem("studentSchedule", JSON.stringify(schedule));
+  }, [schedule]);
+
+  // Migration for day
+  useEffect(() => {
+    setSchedule((prev) => prev.map((ev) => (ev.day ? ev : { ...ev, day: "Mon" })));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Get location on mount
+  useEffect(() => {
+    if (navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setLocation({
+            lat: pos.coords.latitude,
+            lng: pos.coords.longitude,
+          });
+        },
+        () => {
+          setError("Location access denied. Please enter your city and country.");
+          setManualMode(true);
+        }
+      );
+    } else {
+      setError("Geolocation not supported. Please enter your city and country.");
+      setManualMode(true);
+    }
+  }, []);
+
+  // Fetch prayer times
+  useEffect(() => {
+    const today = new Date();
+    if (location && !manualMode) {
+      const url = `https://api.aladhan.com/v1/timings/${today.getDate()}-${
+        today.getMonth() + 1
+      }-${today.getFullYear()}?latitude=${location.lat}&longitude=${
+        location.lng
+      }&method=2`;
+      axios
+        .get(url)
+        .then((res) => {
+          setPrayerTimes(res.data.data.timings);
+          setError("");
+        })
+        .catch(() => setError("Failed to fetch prayer times."));
+    }
+  }, [location, manualMode]);
+
+  // Fetch by city/country
+  const fetchByCity = (e) => {
+    e.preventDefault();
+    setError("");
+    setPrayerTimes(null);
+    const today = new Date();
+    axios
+      .get(
+        `https://api.aladhan.com/v1/timingsByCity?city=${encodeURIComponent(
+          city
+        )}&country=${encodeURIComponent(
+          country
+        )}&method=2&date=${today.getDate()}-${
+          today.getMonth() + 1
+        }-${today.getFullYear()}`
+      )
+      .then((res) => {
+        setPrayerTimes(res.data.data.timings);
+        setManualMode(true);
+      })
+      .catch(() => setError("Failed to fetch prayer times for the entered city."));
+  };
+
+  // Checklist handler
+  const handleChecklist = (prayer) => {
+    setChecklist((prev) => ({
+      ...prev,
+      [prayer]: !prev[prayer],
+    }));
+  };
+
+  // Add event
+  const addEvent = () => {
+    if (!event.title || !event.day || !event.start || !event.end) {
+      setError("Please fill all event fields.");
+      return;
+    }
+    setSchedule((prev) => [...prev, { ...event }]);
+    setEvent({ title: "", day: "Mon", start: "", end: "" });
+    setSuccess("Event added!");
+  };
+
+  // Delete event
+  const deleteEvent = (idx) => {
+    setSchedule((prev) => prev.filter((_, i) => i !== idx));
+  };
+
+  // Import/export JSON and CSV
+  const importJSON = (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = (evt) => {
+      try {
+        const imported = JSON.parse(evt.target.result);
+        setSchedule(imported);
+        setSuccess("Schedule imported!");
+      } catch {
+        setError("Invalid JSON file.");
+      }
+    };
+    reader.readAsText(file);
+  };
+  const exportJSON = () => {
+    const blob = new Blob([JSON.stringify(schedule, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "schedule.json";
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+  const exportCSV = () => {
+    let csv = "Title,Day,Start,End\n";
+    schedule.forEach((ev) => {
+      csv += `"${ev.title}","${ev.day}","${ev.start}","${ev.end}"\n`;
+    });
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    setCsvUrl(url);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  // Conflict detection (same day)
+  const getConflicts = () => {
+    const conflicts = [];
+    for (let i = 0; i < schedule.length; i++) {
+      for (let j = i + 1; j < schedule.length; j++) {
+        const a = schedule[i];
+        const b = schedule[j];
+        if (a.day !== b.day) continue;
+        if ((a.start < b.end && a.end > b.start) || (b.start < a.end && b.end > a.start)) {
+          conflicts.push([a, b]);
+        }
+      }
+    }
+    return conflicts;
+  };
+
+  // Prayer window finder with travel time
+  const getPrayerWindows = () => {
+    if (!prayerTimes) return [];
+    const windows = [];
+    const totalTravelMins = travelHours * 60 + travelMinutes;
+    
+    PRAYERS.forEach((prayer, idx) => {
+      const time = prayerTimes[prayer];
+      if (!time) return;
+      
+      // Calculate start time (prayer time minus buffers minus travel time)
+      const start = format(
+        addMinutes(
+          parse(time, "HH:mm", new Date()),
+          -buffers.wudu - buffers.settle - totalTravelMins
+        ),
+        "hh:mm a"
+      );
+      
+      // Calculate end time (next prayer minus buffers minus travel time)
+      const end =
+        idx < PRAYERS.length - 1
+          ? format(
+              addMinutes(
+                parse(prayerTimes[PRAYERS[idx + 1]], "HH:mm", new Date()),
+                -buffers.wudu - buffers.settle - totalTravelMins
+              ),
+              "hh:mm a"
+            )
+          : "11:59 PM";
+      
+      windows.push({ 
+        prayer, 
+        start, 
+        end,
+        travelMode,
+        travelTime: totalTravelMins > 0 ? `${travelHours}h ${travelMinutes}m` : `${travelMinutes}m`
+      });
+    });
+    return windows;
+  };
+
+  // Masjid finder (open maps)
+  const findMasjids = () => {
+    if (!location) {
+      setError("Location required to find nearby masjids.");
+      return;
+    }
+    const url = `https://www.google.com/maps/search/masjid/@${location.lat},${location.lng},15z`;
+    window.open(url, "_blank");
+  };
+
+  // Quote
+  useEffect(() => {
+    setQuote("“The best among you are those who have the best manners and character.” – Prophet Muhammad ﷺ");
+  }, []);
+
+  const nextPrayer = getNextPrayer(prayerTimes);
+
+  return (
+    <Box
+      sx={{
+        minHeight: "100vh",
+        background: "linear-gradient(135deg, #e0eafc 0%, #cfdef3 100%)",
+        fontFamily: "'Inter', 'Roboto', 'Arial', sans-serif",
+        py: 4,
+      }}
+    >
+      <Paper
+        elevation={6}
+        sx={{
+          maxWidth: 1000,
+          mx: "auto",
+          my: 4,
+          p: { xs: 2, sm: 4 },
+          borderRadius: 5,
+          boxShadow: "0 8px 32px 0 rgba(31, 38, 135, 0.15)",
+          background: "rgba(255,255,255,0.95)",
+        }}
+      >
+        <Typography
+          variant="h3"
+          align="center"
+          gutterBottom
+          sx={{
+            fontWeight: 800,
+            letterSpacing: 1,
+            background: "linear-gradient(90deg, #1976d2 30%, #00bcd4 90%)",
+            WebkitBackgroundClip: "text",
+            WebkitTextFillColor: "transparent",
+            mb: 2,
+          }}
+        >
+          Salah Schedule
+        </Typography>
+        <Typography align="center" sx={{ mb: 2, color: "#1976d2", fontStyle: "italic" }}>
+          {quote}
+        </Typography>
+
+        <AppBar
+          position="static"
+          color="transparent"
+          elevation={0}
+          sx={{ borderRadius: 3, mb: 2, background: "linear-gradient(90deg, #1976d2 30%, #00bcd4 90%)" }}
+        >
+          <Tabs
+            value={tab}
+            onChange={(_, v) => setTab(v)}
+            indicatorColor="secondary"
+            textColor="inherit"
+            variant="scrollable"
+            scrollButtons="auto"
+            TabIndicatorProps={{ style: { background: "#fff", height: 4, borderRadius: 2 } }}
+          >
+            <Tab label="Daily Schedule" sx={{ color: "#fff", fontWeight: 600 }} />
+            <Tab label="Salah Checklist" sx={{ color: "#fff", fontWeight: 600 }} />
+            <Tab label="Student Schedule" sx={{ color: "#fff", fontWeight: 600 }} />
+            <Tab label="Prayer Windows" sx={{ color: "#fff", fontWeight: 600 }} />
+            <Tab label="Conflicts" sx={{ color: "#fff", fontWeight: 600 }} />
+            <Tab label="Masjid Finder" sx={{ color: "#fff", fontWeight: 600 }} />
+          </Tabs>
+        </AppBar>
+
+        {manualMode && (
+          <Box component="form" onSubmit={fetchByCity} sx={{ display: "flex", gap: 1, mb: 2, justifyContent: "center" }}>
+            <TextField label="City" value={city} onChange={(e) => setCity(e.target.value)} required size="small" />
+            <TextField label="Country" value={country} onChange={(e) => setCountry(e.target.value)} required size="small" />
+            <Button type="submit" variant="contained" color="primary" sx={{ minWidth: 120 }}>
+              Get Times
+            </Button>
+          </Box>
+        )}
+
+        {error && (
+          <Snackbar open={!!error} autoHideDuration={4000} onClose={() => setError("")}>
+            <Alert severity="error">{error}</Alert>
+          </Snackbar>
+        )}
+        {success && (
+          <Snackbar open={!!success} autoHideDuration={3000} onClose={() => setSuccess("")}>
+            <Alert severity="success">{success}</Alert>
+          </Snackbar>
+        )}
+
+        {tab === 0 && (
+          <Box>
+            <Typography variant="h6" align="center" sx={{ mb: 1 }}>
+              Today's Salah Times
+            </Typography>
+            {!prayerTimes && !error && <Typography align="center">Loading...</Typography>}
+            {prayerTimes && (
+              <List>
+                {Object.entries(prayerTimes)
+                  .filter(([name]) => PRAYERS.includes(name))
+                  .map(([name, time]) => (
+                    <ListItem
+                      key={name}
+                      sx={{
+                        bgcolor: name === nextPrayer ? "linear-gradient(90deg, #b2fefa 0%, #0ed2f7 100%)" : "#f5f5f5",
+                        mb: 1,
+                        borderRadius: 2,
+                        boxShadow: name === nextPrayer ? 3 : 1,
+                        border: name === nextPrayer ? "2px solid #00bcd4" : "none",
+                        transition: "all 0.2s",
+                      }}
+                    >
+                      <ListItemText
+                        primary={<span style={{ fontWeight: name === nextPrayer ? 700 : 500 }}>{name}</span>}
+                        secondary={<span style={{ fontWeight: name === nextPrayer ? 700 : 400 }}>{to12Hour(time)}</span>}
+                      />
+                    </ListItem>
+                  ))}
+              </List>
+            )}
+          </Box>
+        )}
+
+        {tab === 1 && (
+          <Box>
+            <Typography variant="h6" align="center" sx={{ mb: 1 }}>
+              Daily Salah Checklist
+            </Typography>
+            <List>
+              {PRAYERS.map((prayer) => (
+                <ListItem
+                  key={prayer}
+                  sx={{
+                    bgcolor: checklist[prayer] ? "#c8e6c9" : "#f5f5f5",
+                    mb: 1,
+                    borderRadius: 2,
+                  }}
+                  secondaryAction={<Checkbox edge="end" checked={!!checklist[prayer]} onChange={() => handleChecklist(prayer)} />}
+                >
+                  <ListItemText primary={prayer} />
+                </ListItem>
+              ))}
+            </List>
+            <Button
+              onClick={() => setChecklist(PRAYERS.reduce((acc, p) => ({ ...acc, [p]: false }), {}))}
+              variant="contained"
+              color="primary"
+              sx={{ mt: 2, display: "block", mx: "auto" }}
+            >
+              Reset Checklist
+            </Button>
+          </Box>
+        )}
+
+        {tab === 2 && (
+          <Box>
+            <Typography variant="h6" align="center" sx={{ mb: 1 }}>
+              Student Schedule
+            </Typography>
+
+            <Box sx={{ display: "flex", gap: 1, mb: 2, flexWrap: "wrap" }}>
+              <TextField
+                label="Title"
+                value={event.title}
+                onChange={(e) => setEvent({ ...event, title: e.target.value })}
+                size="small"
+                sx={{ minWidth: 180 }}
+              />
+              <TextField
+                select
+                label="Day"
+                value={event.day}
+                onChange={(e) => setEvent({ ...event, day: e.target.value })}
+                size="small"
+                SelectProps={{ native: true }}
+                sx={{ width: 120 }}
+              >
+                {DAYS.map((d) => (
+                  <option key={d} value={d}>
+                    {d}
+                  </option>
+                ))}
+              </TextField>
+              <TextField
+                label="Start (HH:mm)"
+                value={event.start}
+                onChange={(e) => setEvent({ ...event, start: e.target.value })}
+                size="small"
+                placeholder="08:00"
+                sx={{ width: 140 }}
+              />
+              <TextField
+                label="End (HH:mm)"
+                value={event.end}
+                onChange={(e) => setEvent({ ...event, end: e.target.value })}
+                size="small"
+                placeholder="09:00"
+                sx={{ width: 140 }}
+              />
+              <IconButton color="primary" onClick={addEvent}>
+                <Add />
+              </IconButton>
+            </Box>
+
+            <Box sx={{ display: "flex", gap: 1, mb: 2 }}>
+              <Button variant="outlined" startIcon={<Upload />} component="label">
+                Import JSON
+                <input type="file" accept=".json" hidden onChange={importJSON} />
+              </Button>
+              <Button variant="outlined" startIcon={<Download />} onClick={exportJSON}>
+                Export JSON
+              </Button>
+              <Button
+                variant="outlined"
+                startIcon={<Download />}
+                onClick={exportCSV}
+                href={csvUrl}
+                download="schedule.csv"
+                disabled={!schedule.length}
+              >
+                Export CSV
+              </Button>
+            </Box>
+
+            <List>
+              {schedule.map((ev, idx) => (
+                <ListItem
+                  key={idx}
+                  sx={{
+                    bgcolor: "#f5f5f5",
+                    mb: 1,
+                    borderRadius: 2,
+                  }}
+                  secondaryAction={
+                    <IconButton edge="end" color="error" onClick={() => deleteEvent(idx)}>
+                      <Delete />
+                    </IconButton>
+                  }
+                >
+                  <ListItemText
+                    primary={`${ev.title} — ${ev.day}`}
+                    secondary={`${to12Hour(ev.start)} - ${to12Hour(ev.end)}`}
+                  />
+                </ListItem>
+              ))}
+            </List>
+
+            <Typography variant="h6" sx={{ mt: 2, mb: 1 }} align="center">
+              Weekly Calendar (with Salah)
+            </Typography>
+            <WeeklyCalendar schedule={schedule} prayerTimes={prayerTimes} buffers={buffers} />
+          </Box>
+        )}
+
+        {tab === 3 && (
+          <Box>
+            <Typography variant="h6" align="center" sx={{ mb: 1 }}>
+              Intelligent Prayer Windows
+            </Typography>
+            
+            {/* Buffer times */}
+            <Box sx={{ display: "flex", gap: 2, mb: 2 }}>
+              <TextField
+                label="Wudu (min)"
+                type="number"
+                value={buffers.wudu}
+                onChange={(e) => setBuffers((b) => ({ ...b, wudu: Number(e.target.value) }))}
+                size="small"
+              />
+              <TextField
+                label="Settle (min)"
+                type="number"
+                value={buffers.settle}
+                onChange={(e) => setBuffers((b) => ({ ...b, settle: Number(e.target.value) }))}
+                size="small"
+              />
+            </Box>
+
+            {/* Travel mode and time */}
+            <Box sx={{ display: "flex", gap: 2, mb: 2, alignItems: "center" }}>
+              <TextField
+                select
+                label="Travel Mode"
+                value={travelMode}
+                onChange={(e) => setTravelMode(e.target.value)}
+                SelectProps={{ native: true }}
+                size="small"
+                sx={{ width: 150 }}
+              >
+                <option value="walking">Walking</option>
+                <option value="driving">Driving</option>
+              </TextField>
+              <TextField
+                label="Hours"
+                type="number"
+                value={travelHours}
+                onChange={(e) => setTravelHours(Math.max(0, Number(e.target.value)))}
+                size="small"
+                sx={{ width: 100 }}
+                inputProps={{ min: 0 }}
+              />
+              <TextField
+                label="Minutes"
+                type="number"
+                value={travelMinutes}
+                onChange={(e) => setTravelMinutes(Math.max(0, Math.min(59, Number(e.target.value))))}
+                size="small"
+                sx={{ width: 100 }}
+                inputProps={{ min: 0, max: 59 }}
+              />
+              <Typography variant="body2" sx={{ color: "#666" }}>
+                Travel time: {travelHours}h {travelMinutes}m
+              </Typography>
+            </Box>
+
+            <List>
+              {getPrayerWindows().map((w, idx) => (
+                <ListItem key={idx} sx={{ bgcolor: "#f5f5f5", mb: 1, borderRadius: 2 }}>
+                  <ListItemText 
+                    primary={`${w.prayer}: ${w.start} - ${w.end}`} 
+                    secondary={`Best time window (${w.travelMode}, ${w.travelTime} travel + buffers)`} 
+                  />
+                </ListItem>
+              ))}
+            </List>
+          </Box>
+        )}
+
+        {tab === 4 && (
+          <Box>
+            <Typography variant="h6" align="center" sx={{ mb: 1 }}>
+              Conflict Detection
+            </Typography>
+            <List>
+              {getConflicts().length === 0 && (
+                <ListItem>
+                  <ListItemText primary="No conflicts detected!" />
+                </ListItem>
+              )}
+              {getConflicts().map(([a, b], idx) => (
+                <ListItem key={idx} sx={{ bgcolor: "#ffebee", mb: 1, borderRadius: 2 }}>
+                  <ListItemText
+                    primary={`Conflict: "${a.title}" and "${b.title}"`}
+                    secondary={`${to12Hour(a.start)}-${to12Hour(a.end)} overlaps with ${to12Hour(b.start)}-${to12Hour(b.end)}`}
+                  />
+                </ListItem>
+              ))}
+            </List>
+          </Box>
+        )}
+
+        {tab === 5 && (
+          <Box textAlign="center">
+            <Typography variant="h6" sx={{ mb: 2 }}>
+              Find Nearest Masjid/Musallah
+            </Typography>
+            <Button variant="contained" color="primary" startIcon={<LocationOn />} onClick={findMasjids}>
+              Open in Google Maps
+            </Button>
+            <Typography sx={{ mt: 2, color: "#888" }}>
+              (Opens a new tab with masjids near your location)
+            </Typography>
+          </Box>
+        )}
+      </Paper>
+    </Box>
+  );
+}
+
+// Weekly Calendar with intelligent prayer slot suggestions
+function WeeklyCalendar({ schedule, prayerTimes, buffers }) {
+  const eventsByDay = DAYS.reduce((acc, d) => ({ ...acc, [d]: [] }), {});
+  schedule.forEach((ev) => {
+    const day = ev.day && DAYS.includes(ev.day) ? ev.day : "Mon";
+    eventsByDay[day].push(ev);
+  });
+  Object.values(eventsByDay).forEach((list) => list.sort((a, b) => (a.start > b.start ? 1 : -1)));
+
+  // Prepare prayer items as blocks (same times each day for display)
+  const prayerItems = PRAYERS.map((p) => {
+    const t = prayerTimes ? prayerTimes[p] : null;
+    return { name: p, time: t, startMin: t ? toMinutes(t) : null };
+  });
+
+  // Find intelligent prayer slots that fit between classes
+  const findIntelligentSlots = (dayEvents) => {
+    if (!prayerTimes) return [];
+    
+    const suggestions = [];
+    const totalBuffer = buffers.wudu + buffers.settle; // 15 minutes total
+    const prayerDuration = 10; // 10 minutes for prayer
+    const minSlotDuration = totalBuffer + prayerDuration; // 25 minutes minimum
+    
+    PRAYERS.forEach((prayer) => {
+      const prayerTime = prayerTimes[prayer];
+      if (!prayerTime) return;
+      
+      const prayerMin = toMinutes(prayerTime);
+      
+      // Sort events by start time for this day
+      const sortedEvents = dayEvents
+        .map(ev => ({ start: toMinutes(ev.start), end: toMinutes(ev.end) }))
+        .sort((a, b) => a.start - b.start);
+      
+      // Find gaps between events
+      const gaps = [];
+      
+      // Gap before first event (if any)
+      if (sortedEvents.length > 0) {
+        const firstEventStart = sortedEvents[0].start;
+        if (firstEventStart > minSlotDuration) {
+          gaps.push({ start: 0, end: firstEventStart });
+        }
+      } else {
+        // No events, whole day is available
+        gaps.push({ start: 0, end: 24 * 60 });
+      }
+      
+      // Gaps between events
+      for (let i = 0; i < sortedEvents.length - 1; i++) {
+        const currentEnd = sortedEvents[i].end;
+        const nextStart = sortedEvents[i + 1].start;
+        const gapDuration = nextStart - currentEnd;
+        
+        if (gapDuration >= minSlotDuration) {
+          gaps.push({ start: currentEnd, end: nextStart });
+        }
+      }
+      
+      // Gap after last event (if any)
+      if (sortedEvents.length > 0) {
+        const lastEventEnd = sortedEvents[sortedEvents.length - 1].end;
+        if (lastEventEnd < 24 * 60 - minSlotDuration) {
+          gaps.push({ start: lastEventEnd, end: 24 * 60 });
+        }
+      }
+      
+      // Find the best gap for this prayer
+      let bestSlot = null;
+      let bestScore = -1;
+      
+      gaps.forEach(gap => {
+        // Try different positions within the gap
+        const gapDuration = gap.end - gap.start;
+        const maxOffset = gapDuration - minSlotDuration;
+        
+        for (let offset = 0; offset <= maxOffset; offset += 5) {
+          const slotStart = gap.start + offset;
+          const slotEnd = slotStart + minSlotDuration;
+          
+          // Calculate score based on proximity to actual prayer time
+          const distanceFromPrayer = Math.abs(slotStart + totalBuffer - prayerMin);
+          const score = 1000 - distanceFromPrayer; // Higher score = better
+          
+          if (score > bestScore) {
+            bestScore = score;
+            bestSlot = {
+              prayer,
+              start: toTimeString(slotStart),
+              end: toTimeString(slotEnd),
+              originalTime: prayerTime,
+              isOptimal: distanceFromPrayer <= 15,
+              gapType: gap.start === 0 ? 'morning' : 
+                       gap.end === 24 * 60 ? 'evening' : 'between-classes',
+              distance: distanceFromPrayer
+            };
+          }
+        }
+      });
+      
+      if (bestSlot) {
+        suggestions.push(bestSlot);
+      }
+    });
+    
+    return suggestions.sort((a, b) => a.distance - b.distance);
+  };
+
+  // Build day columns
+  return (
+    <Box sx={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 1 }}>
+      {DAYS.map((day) => {
+        const dayEvents = eventsByDay[day];
+        const suggestedSlots = findIntelligentSlots(dayEvents);
+
+        return (
+          <Box
+            key={day}
+            sx={{
+              bgcolor: "#f7fafc",
+              borderRadius: 2,
+              p: 1,
+              minHeight: 320,
+              boxShadow: 1,
+              display: "flex",
+              flexDirection: "column",
+              gap: 1,
+            }}
+          >
+            <Typography variant="subtitle2" sx={{ color: "#1976d2", fontWeight: 700 }} align="center">
+              {day}
+            </Typography>
+
+            {/* Salah times as chips */}
+            <Box sx={{ display: "flex", flexWrap: "wrap", gap: 0.5, justifyContent: "center" }}>
+              {prayerItems.map((pi) =>
+                pi.time ? (
+                  <Chip
+                    key={pi.name}
+                    label={`${pi.name} ${to12Hour(pi.time)}`}
+                    size="small"
+                    sx={{
+                      bgcolor: PRAYER_COLORS[pi.name],
+                      fontWeight: 600,
+                    }}
+                  />
+                ) : (
+                  <Chip key={pi.name} label={`${pi.name} --`} size="small" />
+                )
+              )}
+            </Box>
+
+            {/* Intelligent prayer slot suggestions */}
+            {suggestedSlots.length > 0 && (
+              <Box sx={{ mb: 1 }}>
+                <Typography variant="caption" sx={{ color: "#1976d2", fontWeight: 600 }} display="block">
+                  Smart Prayer Slots:
+                </Typography>
+                {suggestedSlots.map((slot, idx) => (
+                  <Box
+                    key={idx}
+                    sx={{
+                      bgcolor: slot.isOptimal ? "#e8f5e8" : "#fff3cd",
+                      borderLeft: slot.isOptimal ? "4px solid #28a745" : "4px solid #ffc107",
+                      borderRadius: 1,
+                      p: 0.5,
+                      mb: 0.5,
+                    }}
+                  >
+                    <Typography variant="caption" sx={{ fontWeight: 600, display: "block" }}>
+                      {slot.prayer}
+                    </Typography>
+                    <Typography variant="caption">
+                      {to12Hour(slot.start)} - {to12Hour(slot.end)}
+                    </Typography>
+                    <Typography variant="caption" sx={{ display: "block", fontSize: "0.7rem" }}>
+                      {slot.gapType === 'between-classes' ? '📚 Between classes' :
+                       slot.gapType === 'morning' ? '🌅 Morning slot' :
+                       slot.gapType === 'evening' ? '🌙 Evening slot' : '⏰ Available slot'}
+                    </Typography>
+                    {slot.isOptimal && (
+                      <Typography variant="caption" sx={{ color: "#28a745", display: "block", fontSize: "0.7rem" }}>
+                        ✓ Optimal timing
+                      </Typography>
+                    )}
+                  </Box>
+                ))}
+              </Box>
+            )}
+
+            {/* Events */}
+            {dayEvents.length === 0 && (
+              <Typography variant="caption" sx={{ color: "#999" }} align="center">
+                No events - perfect for flexible prayer times!
+              </Typography>
+            )}
+
+            {dayEvents.map((ev, idx) => {
+              const evStart = toMinutes(ev.start);
+              const evEnd = toMinutes(ev.end);
+              // Overlap if event window encompasses any prayer time within [evStart, evEnd]
+              const overlaps = prayerItems.some((pi) => pi.startMin !== null && evStart <= pi.startMin && pi.startMin <= evEnd);
+
+              return (
+                <Box
+                  key={idx}
+                  sx={{
+                    bgcolor: overlaps ? "#ffecb3" : "#e3f2fd",
+                    borderLeft: overlaps ? "4px solid #ffb300" : "4px solid #1976d2",
+                    borderRadius: 1,
+                    p: 1,
+                  }}
+                >
+                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                    {ev.title}
+                  </Typography>
+                  <Typography variant="caption">
+                    {to12Hour(ev.start)} – {to12Hour(ev.end)}
+                  </Typography>
+                  {overlaps && (
+                    <Typography variant="caption" display="block" sx={{ mt: 0.5, color: "#9c6f00" }}>
+                      Overlaps with prayer time
+                    </Typography>
+                  )}
+                </Box>
+              );
+            })}
+          </Box>
+        );
+      })}
+    </Box>
+  );
+}
+
+export default App;
